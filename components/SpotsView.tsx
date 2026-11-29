@@ -7,12 +7,15 @@ import {
   countedVisits,
   SPOTS_PAGE_SIZE,
   formatVisitedOn,
+  getSpotTypeSetting,
   type Category,
   type MyReview,
   type Series,
   type Spot,
   type SpotHide,
+  type SpotType,
   type Visit,
+  type VisitWithSpot,
   type VisitPlan,
   type VisitPlanList,
   PREFECTURES,
@@ -39,7 +42,7 @@ import VisitPlanListDetailModal from "@/components/VisitPlanListDetailModal";
 import PlanListArchiveModal from "@/components/PlanListArchiveModal";
 import { formatPlanDateRange } from "@/lib/planListDraft";
 import SpotDownloadDialogs from "@/components/SpotDownloadDialogs";
-import { getSeriesOrder } from "@/lib/seriesStyle";
+import { getSeriesOrder, resolveSeriesStyles } from "@/lib/seriesStyle";
 import { rankOrder } from "@/lib/rank";
 import SeriesFilter from "@/components/SeriesFilter";
 import ChoiceRow from "@/components/ChoiceRow";
@@ -228,6 +231,14 @@ export default function SpotsView({
   );
   const [visits, setVisits] = useState<Visit[]>([]);
   /**
+   * 全種別の訪問記録(スポットの中身付き)。「最近の訪問場所」だけは種別をまたいで並べる
+   * —— どこへ行ったかを振り返るのに、地図の種別ごとに分かれていると全部を開いて回ることになる。
+   * 訪問済みの数・✓・訪問状況の絞り込みは、今までどおりこの種別のぶん(`visits`)で数える
+   */
+  const [allVisits, setAllVisits] = useState<VisitWithSpot[]>([]);
+  /** 種別の一覧(ほかの種別の行のバッジ・種別名を引く。見えない種別は入っていない) */
+  const [spotTypes, setSpotTypes] = useState<SpotType[]>([]);
+  /**
    * 狭い画面での柱の切り替え(広い画面では2カラムで両方出す)。既定は「自分の記録」
    * —— 上から読む並びと同じにして、タブが無かったときと同じものが最初に出る
    */
@@ -360,10 +371,16 @@ export default function SpotsView({
   const managementTotalPages = Math.max(1, Math.ceil(managementTotal / SPOTS_PAGE_SIZE));
 
   const loadVisits = useCallback(async () => {
-    const { data, error } = await api.visits.listOfType(spotTypeKey);
+    // 全種別ぶんを1回で取り、この種別のぶんはそこから切り出す(取り直しを2本にしない)
+    const { data, error } = await api.visits.listWithSpot();
     if (error) return setDataError(error.message);
-    setVisits(data ?? []);
+    setAllVisits(data ?? []);
+    setVisits((data ?? []).filter((v) => v.spot_type_key === spotTypeKey));
   }, [spotTypeKey]);
+
+  useEffect(() => {
+    api.spotTypes.list().then(({ data }) => setSpotTypes(data ?? []));
+  }, []);
 
   const loadVisitPlans = useCallback(async () => {
     const { data, error } = await api.visitPlans.list();
@@ -512,20 +529,37 @@ export default function SpotsView({
       .sort((a, b) => b.created_at.localeCompare(a.created_at));
   }, [spots]);
 
-  /** 最近訪問した場所(スポット単位で重複排除し、訪問日時が新しい順。訪問日時が
+  /** 最近訪問した場所(全種別。スポット単位で重複排除し、訪問日時が新しい順。訪問日時が
    * 「覚えていない」等でnullのものは最後になる) */
   const recentVisits = useMemo(() => {
-    const latestBySpot = new Map<string, Visit>();
-    for (const v of visits) {
+    const latestBySpot = new Map<string, VisitWithSpot>();
+    for (const v of allVisits) {
       const prev = latestBySpot.get(v.spot_id);
       if (!prev || (v.visited_on ?? "") > (prev.visited_on ?? "")) {
         latestBySpot.set(v.spot_id, v);
       }
     }
-    return Array.from(latestBySpot.values())
-      .filter((v) => spotById.has(v.spot_id))
-      .sort((a, b) => (b.visited_on ?? "").localeCompare(a.visited_on ?? ""));
-  }, [visits, spotById]);
+    return Array.from(latestBySpot.values()).sort((a, b) =>
+      (b.visited_on ?? "").localeCompare(a.visited_on ?? "")
+    );
+  }, [allVisits]);
+  /** 種別キー → 種別(ほかの種別の行のバッジと種別名を引く) */
+  const spotTypeByKey = useMemo(
+    () => new Map(spotTypes.map((t) => [t.key, t] as const)),
+    [spotTypes]
+  );
+  /**
+   * ほかの種別のスポットのID。詳細はその場で開くが、地図の重ね表示から開いたときと同じく
+   * 読み取り専用にする(スポットの編集の入力候補はこの種別のものしか持っていないため。
+   * 訪問記録は直せる)
+   */
+  const otherTypeSpotIds = useMemo(
+    () =>
+      new Set(
+        allVisits.filter((v) => v.spot_type_key !== spotTypeKey).map((v) => v.spot_id)
+      ),
+    [allVisits, spotTypeKey]
+  );
 
   /** 地域(都道府県/州・県/国)ごとの件数。登録がある地域だけを、'jp'はJIS順・
    * それ以外は五十音順に並べる(スコープ外の値も消さず末尾に出す。compareRegions参照) */
@@ -786,27 +820,46 @@ export default function SpotsView({
                   />
                   <ul className="divide-y divide-gray-200 overflow-hidden rounded-xl border border-gray-200 bg-white">
                     {recentVisitsPager.pageItems.map((visit) => {
-                      const spot = spotById.get(visit.spot_id)!;
+                      // バッジはそのスポットの種別の設定で描く(ほかの種別の行もある)
+                      const own = visit.spot_type_key === spotTypeKey;
+                      const visitType = spotTypeByKey.get(visit.spot_type_key);
+                      const visitRankEnabled = own
+                        ? rankEnabled
+                        : getSpotTypeSetting(visitType, "rank_enabled");
+                      const spot = {
+                        region: visit.spot_region,
+                        rank: visit.spot_rank,
+                        series: visit.spot_series,
+                      };
                       return (
                         <li key={visit.id}>
                           <button
                             type="button"
-                            onClick={() => setDetailSpotId(spot.id)}
+                            onClick={() => setDetailSpotId(visit.spot_id)}
                             className="flex w-full items-center gap-3 px-4 py-3 text-left hover:bg-gray-50"
                           >
                             <SpotBadge
-                          rank={spot.rank}
-                          series={spot.series}
-                          seriesStyles={seriesStyles}
-                          rankEnabled={rankEnabled}
-                          isPrivate={spot.status === "private"}
-                          size="sm"
-                        />
+                              rank={visit.spot_rank}
+                              series={visit.spot_series}
+                              seriesStyles={own ? seriesStyles : resolveSeriesStyles(visitType)}
+                              rankEnabled={visitRankEnabled}
+                              isPrivate={visit.spot_status === "private"}
+                              size="sm"
+                            />
                             <div className="min-w-0 flex-1">
-                              <p className="truncate font-medium">{spot.name}</p>
+                              <p className="truncate font-medium">{visit.spot_name}</p>
                               <p className="text-xs text-gray-500">
-                            {formatSpotMeta(spot, { rankEnabled, includeCategories: false })}
-                          </p>
+                                {/* ほかの種別のスポットは、どの地図のものかを先頭に添える */}
+                                {!own && visitType && (
+                                  <span className="mr-1 rounded bg-gray-100 px-1.5 py-0.5 text-gray-600">
+                                    {visitType.label}
+                                  </span>
+                                )}
+                                {formatSpotMeta(spot, {
+                                  rankEnabled: visitRankEnabled,
+                                  includeCategories: false,
+                                })}
+                              </p>
                               {/* メモは1行に収まる分だけ出し、はみ出した分は末尾を「…」で省く(改行は空白に畳む) */}
                               {visit.memo?.trim() && (
                                 <p className="truncate text-xs text-gray-600">
@@ -1208,6 +1261,7 @@ export default function SpotsView({
           <SpotDetailModal
             spotId={detailSpotId}
             spots={browseMode === "series" ? managementItems : spots}
+            readOnly={otherTypeSpotIds.has(detailSpotId)}
             onClose={() => setDetailSpotId(null)}
             onVisitChange={loadVisits}
             onSpotChange={refreshAfterSpotChange}
@@ -1382,6 +1436,7 @@ export default function SpotsView({
         <SpotDetailModal
           spotId={detailSpotId}
           spots={spots}
+          readOnly={otherTypeSpotIds.has(detailSpotId)}
           onClose={() => setDetailSpotId(null)}
           onVisitChange={loadVisits}
           onSpotChange={refreshAfterSpotChange}

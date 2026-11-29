@@ -432,6 +432,21 @@ export interface Visit {
 }
 
 /**
+ * スポットの中身を添えた訪問記録(`GET /api/visits?with_spot=1`)。一覧の「最近の訪問場所」は
+ * 種別をまたいで並べるので、表示中の種別に無いスポットの行もこれだけで描けるようにする
+ */
+export interface VisitWithSpot extends Visit {
+  spot_name: string;
+  spot_region: string;
+  spot_series: Series | null;
+  spot_rank: Rank | null;
+  /** 非公開(`private`)は破線のバッジで見分ける */
+  spot_status: string;
+  /** バッジのシリーズ設定・ランクの有無と、行に添える種別名はこの種別から引く */
+  spot_type_key: string;
+}
+
+/**
  * 座標の近くのスポット(`GET /api/spots/nearby`)。種別をまたいで返すので、
  * どの種別のものかを添える(一覧の行に種別名を出すため)
  */

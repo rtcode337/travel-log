@@ -1,13 +1,21 @@
 import { NextResponse } from "next/server";
 import { isTooLong, parseJsonBody, PHOTO_BODY_MAX_BYTES } from "@/lib/requestBody";
 import { query } from "@/lib/db";
-import { getCurrentUserId } from "@/lib/auth/current-user";
+import { getCurrentUser, getCurrentUserId } from "@/lib/auth/current-user";
 import { deleteVisitPhotos, saveVisitPhoto } from "@/lib/photos";
 import { photoQuotaError } from "@/lib/photoQuota";
 import { MAX_PHOTOS_PER_VISIT } from "@/lib/visitPhoto";
 import { PHOTOS_DISABLED_MESSAGE, photosEnabled } from "@/lib/features";
 import { parseOptionalLatLng } from "@/lib/coords";
-import type { Visit } from "@/lib/types";
+import {
+  getSpotTypeSetting,
+  MODERATION_ROLES,
+  SPOT_ADMIN_ROLES,
+  type SpotType,
+  type Visit,
+  type VisitWithSpot,
+} from "@/lib/types";
+import { SPOT_TYPE_SELECT } from "@/lib/spot-types-query";
 
 // 大量のスポット・写真を1リクエストで捌くため、既定(10秒)では足りない
 // (Vercelのサーバーレス関数の上限。指定の無いホストでは無視される)
@@ -20,28 +28,66 @@ export async function GET(request: Request) {
   }
 
   const { searchParams } = new URL(request.url);
+  if (searchParams.get("with_spot") === "1") return listWithSpot();
   const spotId = searchParams.get("spot_id");
-  // 種別で絞る(一覧の画面はその種別の訪問記録しか使わない)。地図は訪問順の経路が
-  // 種別をまたぐので、絞らずに全種別ぶんを取る
-  const typeKey = searchParams.get("type");
-
+  // 地図は訪問順の経路が種別をまたぐので、種別で絞らずに全種別ぶんを取る
+  // (一覧の画面も「最近の訪問場所」を種別をまたいで並べるので、`?with_spot=1`で全種別ぶん)
   const { rows } = spotId
     ? await query<Visit>(
         `select * from visits where user_id = $1 and spot_id = $2
          order by visited_on desc nulls last`,
         [userId, spotId]
       )
-    : typeKey
-      ? await query<Visit>(
-          `select v.* from visits v
-             join spots s on s.id = v.spot_id
-             join spot_types t on t.id = s.spot_type_id
-            where v.user_id = $1 and t.key = $2`,
-          [userId, typeKey]
-        )
-      : await query<Visit>("select * from visits where user_id = $1", [userId]);
+    : await query<Visit>("select * from visits where user_id = $1", [userId]);
 
   return NextResponse.json({ data: rows });
+}
+
+/**
+ * 全種別の自分の訪問記録を、スポットの中身(名前・所在地・ランク・シリーズ・種別)付きで返す
+ * (`?with_spot=1`。一覧の「最近の訪問場所」は種別をまたいで並べるため)。
+ * 一覧の画面は表示中の種別のスポットしか持たないので、ほかの種別の行を描くには
+ * スポットの中身をここで添える要がある。
+ *
+ * 見えないものは返さない —— 訪問記録は自分のものでも、スポットは種別の公開設定と
+ * スポットの公開状態で見え方が決まる(`/api/spot-types`・口コミの`canViewReviews`と同じ線)。
+ * 非公開の種別と、他人の非公開スポットの名前を訪問記録づてに出さない
+ */
+async function listWithSpot() {
+  const user = await getCurrentUser();
+  if (!user) {
+    return NextResponse.json({ error: "unauthorized" }, { status: 401 });
+  }
+  const { rows: types } = await query<SpotType>(SPOT_TYPE_SELECT);
+  const visibleTypeIds = new Set(
+    (SPOT_ADMIN_ROLES.includes(user.role)
+      ? types
+      : types.filter((t) => getSpotTypeSetting(t, "public_visible"))
+    ).map((t) => t.id)
+  );
+  const { rows } = await query<
+    VisitWithSpot & { spot_type_id: string; spot_status: string; spot_created_by: string | null }
+  >(
+    `select v.*,
+       s.name as spot_name, s.region as spot_region, s.series as spot_series,
+       s.rank as spot_rank, s.status as spot_status, s.created_by as spot_created_by,
+       s.spot_type_id, t.key as spot_type_key
+     from visits v
+     join spots s on s.id = v.spot_id
+     join spot_types t on t.id = s.spot_type_id
+     where v.user_id = $1`,
+    [user.id]
+  );
+  const data: VisitWithSpot[] = rows
+    .filter(
+      (r) =>
+        visibleTypeIds.has(r.spot_type_id) &&
+        (r.spot_status === "published" ||
+          r.spot_created_by === user.id ||
+          (r.spot_status !== "private" && MODERATION_ROLES.includes(user.role)))
+    )
+    .map(({ spot_type_id: _t, spot_created_by: _c, ...rest }) => rest);
+  return NextResponse.json({ data });
 }
 
 export async function POST(request: Request) {
