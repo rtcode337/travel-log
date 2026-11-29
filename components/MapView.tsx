@@ -62,11 +62,13 @@ import FilterBar, {
   FilterResetButton,
   formatVisitDate,
   hasActiveFilters,
+  isDefaultVisited,
   isDimmed,
   passesFilters,
   toVisitDateKey,
   usesNowFilters,
   type SpotFilters,
+  VisitedChoice,
 } from "@/components/FilterBar";
 import { useNow } from "@/lib/useNow";
 import AddSpotModal from "@/components/AddSpotModal";
@@ -636,7 +638,8 @@ export default function MapView({
   // 別種別の重ね表示(**複数の種別を同時に重ねられる**)。選択種別はこの種別の
   // 設定としてlocalStorageへ保存し、スポットはその種別のダウンロード済みキャッシュ
   // (IndexedDB)から読む。絞り込み・ルート表示のオン/オフは種別ごとに、その種別の
-  // 地図で自分が保存した設定に従う
+  // 地図で自分が保存した設定に従う。ただし訪問状況だけは本体の値を全部の種別に効かせる
+  // (`overlayFiltersOf`)
   const [overlayTypeKeys, setOverlayTypeKeysState] = useState<string[]>([]);
   /** 重ね表示中の種別ごとの公開スポット・公開ルート(その種別のキャッシュから読む) */
   const [overlayData, setOverlayData] = useState<
@@ -920,6 +923,21 @@ export default function MapView({
     buildFitPendingRef.current = false;
     fitMapToSpots(buildDraftPath);
   }, [buildDraft, buildDraftPath, fitMapToSpots]);
+  /**
+   * 重ね表示の種別に効かせる絞り込み。その種別の地図で保存した内容に、
+   * 訪問状況だけ本体(今開いている地図)の値を重ねる。「行ったところを隠して未訪問だけ
+   * 見る」は地図ぜんたいへの注文で、種別ごとに既定がばらばらだと、本体だけ絞れて
+   * 重ねたピンは訪問済みも並ぶ(重ねた種別を1つずつ開いて合わせることになる)。
+   * 「訪問済みも元のピンで表示」を本体の値で効かせているのと同じ考え方
+   */
+  const overlayFiltersOf = useCallback(
+    (typeKey: string): SpotFilters => ({
+      ...(overlayFilters.get(typeKey) ?? DEFAULT_FILTERS),
+      visited: filters.visited,
+    }),
+    [overlayFilters, filters.visited]
+  );
+
   // 重ね表示の絞り込み変更を、その種別のlocalStorageへ保存しつつstateへ反映する
   // (overlayFiltersが変わると重ね表示の描画effectが再実行され、地図に即反映される)
   const setOverlayFiltersAndSave = useCallback(
@@ -1978,7 +1996,7 @@ export default function MapView({
             }
             continue;
           }
-          const typeFilters = overlayFilters.get(typeKey) ?? DEFAULT_FILTERS;
+          const typeFilters = overlayFiltersOf(typeKey);
           // クラスタ表示のオン/オフは重ね先の種別の設定に従う(本体とは独立)
           const clustered = !typeFilters.disableCluster;
           ensureOverlayLayers(
@@ -2087,7 +2105,7 @@ export default function MapView({
   }, [
     overlayTypeKeys,
     overlayData,
-    overlayFilters,
+    overlayFiltersOf,
     overlaySeriesStylesOf,
     overlayRankEnabledOf,
     visitedIds,
@@ -2695,10 +2713,14 @@ export default function MapView({
                 掛かっているわけではなく、並んだ節の1つでしかない */}
             <h2 className="text-sm font-medium">絞り込み</h2>
             <div className="flex items-center gap-3">
-              {/* 見出しのリセットは絞り込み(シリーズ・カテゴリ・訪問状況)のみを
-                  既定に戻す。訪問日・訪問予定リスト・重ね表示は各セクションの
-                  個別リセットボタンで戻す */}
-              <FilterResetButton filters={filters} onChange={setFilters} />
+              {/* 見出しのリセットは絞り込み(シリーズ・カテゴリなど)のみを
+                  既定に戻す。訪問(訪問状況・訪問日)・訪問予定リスト・重ね表示は
+                  各セクションの個別リセットボタンで戻す */}
+              <FilterResetButton
+                filters={filters}
+                onChange={setFilters}
+                includeVisited={false}
+              />
               <button
                 type="button"
                 onClick={() => setShowFilterModal(false)}
@@ -2718,125 +2740,143 @@ export default function MapView({
             seriesStyles={seriesStyles}
             rankEnabled={rankEnabled}
             categories={categories}
+            showVisited={false}
           />
 
-          {/* 訪問順の経路の対象日(絞り込みではなく、その日に訪問したスポットを
-              訪問順に緑の矢印で結ぶ。重ね表示セクションと同じ区切り線を上に置く) */}
-          <div className="border-t border-gray-100 pt-3">
-            <div className="mb-1 flex items-center justify-between gap-2">
+          {/* 訪問の節。訪問状況(絞り込み)と訪問日(訪問順の経路の対象日)を並べる。
+              訪問状況は重ねた種別にも効く値なので、この種別の中身で絞るほかの絞り込み
+              (シリーズ・カテゴリなど)とは別の節に置く。重ね表示セクションと同じ区切り線を上に置く */}
+          <div className="space-y-3 border-t border-gray-100 pt-3">
+            <div className="flex items-center justify-between gap-2">
               <p className="flex items-center gap-1.5 text-sm font-medium">
-                訪問日
+                訪問
                 <HelpTip>
-                  選んだ日(期間)に訪問したスポットを、訪問した順に矢印(緑)で結んで地図に表示します。期間を選ぶと日をまたいで1本の経路になります。対象のスポットは、絞り込みで外れていても・別のスポット種別でも表示されます。
+                  訪問状況: 訪問済み・未訪問で絞ります。重ねて表示している別の種別にも同じ条件が効きます。
+                  訪問日: 選んだ日(期間)に訪問したスポットを、訪問した順に矢印(緑)で結んで地図に表示します。期間を選ぶと日をまたいで1本の経路になります。「これだけを表示」はその日(期間)に訪問したスポットだけを残します(訪問状況やほかの絞り込みに関わらず全部出します)。
                 </HelpTip>
               </p>
-              <div className="flex shrink-0 items-center gap-1.5">
-                {/* 対象日を1年前〜今日にするトグル。押すだけで期間の選択が要らない
-                    (カレンダーだと開始月まで12回さかのぼって2回タップになる)。
-                    **「これだけを表示」とは別の軸**で、こちらが決めるのは対象の期間、
-                    あちらが決めるのは他のスポットを隠すかどうか。
-                    両方を同時に点けられる(過去1年に訪問したスポットだけを出す)。
-                    解除すると既定=今日へ戻す —— 期間だけが1年のまま残ると、
-                    1年ぶんの訪問が1本の経路として繋がって読めなくなる */}
-                <button
-                  type="button"
-                  aria-pressed={isPastYearRange}
-                  onClick={() =>
-                    handleSelectVisitDate(
-                      isPastYearRange
-                        ? visitDateOptions.today
-                        : visitDateOptions.oneYearAgo,
-                      isPastYearRange ? null : visitDateOptions.today
-                    )
-                  }
-                  className={`shrink-0 rounded-full border px-2.5 py-0.5 text-xs font-medium ${
-                    isPastYearRange
-                      ? "border-blue-600 bg-blue-600 text-white"
-                      : "border-gray-300 bg-white text-gray-500"
-                  }`}
-                >
-                  過去1年
-                </button>
-                {/* その日のスポットだけに絞る(他のスポット・ルート・訪問予定リストは隠す) */}
-                <button
-                  type="button"
-                  disabled={!filters.visitedDate}
-                  aria-pressed={isolatingVisit}
-                  onClick={() =>
-                    setFilters({
-                      ...filters,
-                      isolate: isolatingVisit ? null : "visit",
-                    })
-                  }
-                  className={`shrink-0 rounded-full border px-2.5 py-0.5 text-xs font-medium disabled:opacity-40 ${
-                    isolatingVisit
-                      ? "border-blue-600 bg-blue-600 text-white"
-                      : "border-gray-300 bg-white text-gray-500"
-                  }`}
-                >
-                  これだけを表示
-                </button>
-                {/* このセクションだけのリセット(対象日を既定=今日に戻し、
-                    「これだけを表示」も解除する) */}
-                <SectionResetButton
-                  disabled={
-                    filters.visitedDate === visitDateOptions.today &&
-                    filters.visitedDateTo === null &&
-                    filters.isolate !== "visit"
-                  }
-                  onClick={() =>
-                    setFilters({
-                      ...filters,
-                      visitedDate: todayKey(),
-                      visitedDateTo: null,
-                      isolate:
-                        filters.isolate === "visit" ? null : filters.isolate,
-                    })
-                  }
-                />
-              </div>
+              {/* この節だけのリセット(訪問状況を既定=未訪問のみに、対象日を既定=今日に
+                  戻し、「これだけを表示」も解除する) */}
+              <SectionResetButton
+                disabled={
+                  isDefaultVisited(filters.visited) &&
+                  filters.visitedDate === visitDateOptions.today &&
+                  filters.visitedDateTo === null &&
+                  filters.isolate !== "visit"
+                }
+                onClick={() =>
+                  setFilters({
+                    ...filters,
+                    visited: [...DEFAULT_FILTERS.visited],
+                    visitedDate: todayKey(),
+                    visitedDateTo: null,
+                    isolate: filters.isolate === "visit" ? null : filters.isolate,
+                  })
+                }
+              />
             </div>
-            {/* 選択中の対象日(期間)。タップでカレンダーを別モーダルで開く
-                (絞り込みモーダルにカレンダーを直に置くと、他の条件を見るのに
-                毎回その分スクロールすることになるため)。「今日」「表示しない」は
-                よく使うのでここに残す */}
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setShowVisitCalendar(true)}
-                className="flex min-w-0 flex-1 items-center gap-1.5 rounded-lg border border-gray-300 bg-white px-2 py-1.5 text-left text-sm"
-              >
-                <CalendarIcon className="size-4 shrink-0 text-gray-400" />
-                <span className="min-w-0 truncate">
-                  {filters.visitedDate ? (
-                    <>
-                      {formatVisitDate(filters.visitedDate)}
-                      {filters.visitedDateTo && (
-                        <> 〜 {formatVisitDate(filters.visitedDateTo)}</>
-                      )}
-                    </>
-                  ) : (
-                    <span className="text-gray-400">表示しない</span>
-                  )}
-                </span>
-              </button>
-              <div className="flex shrink-0 gap-1">
+            <div>
+              <span className="mb-1 block text-xs font-medium text-gray-500">
+                訪問状況
+              </span>
+              <VisitedChoice
+                visited={filters.visited}
+                onChange={(visited) => setFilters({ ...filters, visited })}
+              />
+            </div>
+            <div>
+              <div className="mb-1 flex items-center justify-between gap-2">
+                <span className="text-xs font-medium text-gray-500">訪問日</span>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  {/* 対象日を1年前〜今日にするトグル。押すだけで期間の選択が要らない
+                      (カレンダーだと開始月まで12回さかのぼって2回タップになる)。
+                      **「これだけを表示」とは別の軸**で、こちらが決めるのは対象の期間、
+                      あちらが決めるのは他のスポットを隠すかどうか。
+                      両方を同時に点けられる(過去1年に訪問したスポットだけを出す)。
+                      解除すると既定=今日へ戻す —— 期間だけが1年のまま残ると、
+                      1年ぶんの訪問が1本の経路として繋がって読めなくなる */}
+                  <button
+                    type="button"
+                    aria-pressed={isPastYearRange}
+                    onClick={() =>
+                      handleSelectVisitDate(
+                        isPastYearRange
+                          ? visitDateOptions.today
+                          : visitDateOptions.oneYearAgo,
+                        isPastYearRange ? null : visitDateOptions.today
+                      )
+                    }
+                    className={`shrink-0 rounded-full border px-2.5 py-0.5 text-xs font-medium ${
+                      isPastYearRange
+                        ? "border-blue-600 bg-blue-600 text-white"
+                        : "border-gray-300 bg-white text-gray-500"
+                    }`}
+                  >
+                    過去1年
+                  </button>
+                  {/* その日のスポットだけに絞る(他のスポット・ルート・訪問予定リストは隠す) */}
+                  <button
+                    type="button"
+                    disabled={!filters.visitedDate}
+                    aria-pressed={isolatingVisit}
+                    onClick={() =>
+                      setFilters({
+                        ...filters,
+                        isolate: isolatingVisit ? null : "visit",
+                      })
+                    }
+                    className={`shrink-0 rounded-full border px-2.5 py-0.5 text-xs font-medium disabled:opacity-40 ${
+                      isolatingVisit
+                        ? "border-blue-600 bg-blue-600 text-white"
+                        : "border-gray-300 bg-white text-gray-500"
+                    }`}
+                  >
+                    これだけを表示
+                  </button>
+                </div>
+              </div>
+              {/* 選択中の対象日(期間)。タップでカレンダーを別モーダルで開く
+                  (絞り込みモーダルにカレンダーを直に置くと、他の条件を見るのに
+                  毎回その分スクロールすることになるため)。「今日」「表示しない」は
+                  よく使うのでここに残す */}
+              <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={() =>
-                    handleSelectVisitDate(visitDateOptions.today, null)
-                  }
-                  className="rounded-full border border-gray-300 px-2.5 py-1 text-xs text-gray-600"
+                  onClick={() => setShowVisitCalendar(true)}
+                  className="flex min-w-0 flex-1 items-center gap-1.5 rounded-lg border border-gray-300 bg-white px-2 py-1.5 text-left text-sm"
                 >
-                  今日
+                  <CalendarIcon className="size-4 shrink-0 text-gray-400" />
+                  <span className="min-w-0 truncate">
+                    {filters.visitedDate ? (
+                      <>
+                        {formatVisitDate(filters.visitedDate)}
+                        {filters.visitedDateTo && (
+                          <> 〜 {formatVisitDate(filters.visitedDateTo)}</>
+                        )}
+                      </>
+                    ) : (
+                      <span className="text-gray-400">表示しない</span>
+                    )}
+                  </span>
                 </button>
-                <button
-                  type="button"
-                  onClick={() => handleSelectVisitDate(null, null)}
-                  className="rounded-full border border-gray-300 px-2.5 py-1 text-xs text-gray-600"
-                >
-                  表示しない
-                </button>
+                <div className="flex shrink-0 gap-1">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleSelectVisitDate(visitDateOptions.today, null)
+                    }
+                    className="rounded-full border border-gray-300 px-2.5 py-1 text-xs text-gray-600"
+                  >
+                    今日
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleSelectVisitDate(null, null)}
+                    className="rounded-full border border-gray-300 px-2.5 py-1 text-xs text-gray-600"
+                  >
+                    表示しない
+                  </button>
+                </div>
               </div>
             </div>
           </div>
@@ -3089,7 +3129,11 @@ export default function MapView({
           const typeKey = overlayFilterTypeKey;
           const overlayType = spotTypes.find((t) => t.key === typeKey);
           const data = overlayData.get(typeKey)!;
+          // 訪問状況はこの地図(本体)の値が効くので、ここでは扱わない(欄を出さず、
+          // リセットでも戻さない)。その種別の地図で保存した訪問状況はそのまま残る
           const typeFilters = overlayFilters.get(typeKey) ?? DEFAULT_FILTERS;
+          const saveTypeFilters = (next: SpotFilters) =>
+            setOverlayFiltersAndSave(typeKey, next);
           return (
             <Modal
               onClose={() => setOverlayFilterTypeKey(null)}
@@ -3103,7 +3147,8 @@ export default function MapView({
                 <div className="flex items-center gap-3">
                   <FilterResetButton
                     filters={typeFilters}
-                    onChange={(next) => setOverlayFiltersAndSave(typeKey, next)}
+                    onChange={saveTypeFilters}
+                    includeVisited={false}
                   />
                   <button
                     type="button"
@@ -3118,16 +3163,18 @@ export default function MapView({
               <p className="text-xs text-gray-500">
                 重ねて表示している「{overlayType?.label ?? typeKey}」の
                 絞り込み・経路表示です。ここでの変更はこの種別の地図にも保存されます。
+                訪問状況はこの地図の絞り込みの値が、重ねている種別にもそのまま効きます。
               </p>
               <FilterBar
                 spots={data.spots}
                 filters={typeFilters}
-                onChange={(next) => setOverlayFiltersAndSave(typeKey, next)}
+                onChange={saveTypeFilters}
                 showReset={false}
                 seriesStyles={overlaySeriesStylesOf(typeKey)}
                 rankEnabled={overlayRankEnabledOf(typeKey)}
                 categories={overlayCategoriesOf(typeKey)}
                 showRouteToggle={data.routes.length > 0}
+                showVisited={false}
               />
               {/* 地図の見せ方の切り替え(絞り込みではない)。本体の絞り込みパネルの
                   「表示」の節と同じ扱いで、重ね表示側にも要る —— 重ねた種別のピンが
@@ -3140,7 +3187,7 @@ export default function MapView({
                   type="button"
                   aria-pressed={typeFilters.disableCluster}
                   onClick={() =>
-                    setOverlayFiltersAndSave(typeKey, {
+                    saveTypeFilters({
                       ...typeFilters,
                       disableCluster: !typeFilters.disableCluster,
                     })

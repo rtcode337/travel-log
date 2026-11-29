@@ -126,7 +126,7 @@ export const DEFAULT_FILTERS: SpotFilters = {
 };
 
 /** 訪問状況が既定(未訪問のみ)のままか(絞り込み中とみなさない条件) */
-function isDefaultVisited(visited: VisitedValue[]): boolean {
+export function isDefaultVisited(visited: VisitedValue[]): boolean {
   return visited.length === 1 && visited[0] === "unvisited";
 }
 
@@ -240,16 +240,22 @@ export function hasActiveFilters(filters: SpotFilters): boolean {
  * 絞り込みではないもの(`showRoutes`・訪問日・訪問予定リスト・「これだけを表示」)は
  * 対象外で現在値を維持する(地図ではそれぞれのセクションの個別リセットで戻す)。
  * 置き場所が呼び出し側で異なる(地図は絞り込みモーダルの見出し行、
- * スポット一覧は`FilterBar`の先頭)ため、`FilterBar`から切り出してある
+ * スポット一覧は`FilterBar`の先頭)ため、`FilterBar`から切り出してある。
+ * 地図では訪問状況を「訪問」の節に置くので、ここでは戻さない(`includeVisited={false}`)
  */
 export function FilterResetButton({
   filters,
   onChange,
+  includeVisited = true,
 }: {
   filters: SpotFilters;
   onChange: (filters: SpotFilters) => void;
+  /** falseなら訪問状況を戻さず、戻す対象があるかの判定からも外す */
+  includeVisited?: boolean;
 }) {
-  const active = hasActiveFilters(filters);
+  const active = hasActiveFilters(
+    includeVisited ? filters : { ...filters, visited: DEFAULT_FILTERS.visited }
+  );
   return (
     <button
       type="button"
@@ -260,7 +266,7 @@ export function FilterResetButton({
           ranks: [],
           series: [],
           categories: [],
-          visited: [...DEFAULT_FILTERS.visited],
+          visited: includeVisited ? [...DEFAULT_FILTERS.visited] : filters.visited,
           availableNow: false,
           openNow: false,
           hoursUnknownOnly: false,
@@ -280,6 +286,30 @@ const VISITED_OPTIONS: { value: VisitedValue; label: string }[] = [
   { value: "visited", label: "訪問済み" },
   { value: "unvisited", label: "未訪問" },
 ];
+
+/**
+ * 訪問状況の選択肢。「すべて」=空配列で、全部選んでも「すべて」には切り替わらない
+ * (既定は「未訪問」のみ。シリーズ・ランクと同じ扱い)。スポット一覧は`FilterBar`の中で、
+ * 地図は「訪問」の節で使う
+ */
+export function VisitedChoice({
+  visited,
+  onChange,
+}: {
+  visited: VisitedValue[];
+  onChange: (visited: VisitedValue[]) => void;
+}) {
+  return (
+    <ChoiceRow
+      options={VISITED_OPTIONS.map((opt) => ({
+        value: opt.value,
+        content: opt.label,
+      }))}
+      selected={visited}
+      onChange={onChange}
+    />
+  );
+}
 
 function Chip({
   label,
@@ -318,6 +348,7 @@ export default function FilterBar({
   rankEnabled = false,
   showReset = true,
   showRouteToggle = false,
+  showVisited = true,
 }: {
   /** 現在アクティブなスポット種別の実データから、シリーズ・カテゴリの選択肢を動的に作る */
   spots: Spot[];
@@ -336,6 +367,11 @@ export default function FilterBar({
    * スポット一覧はルートを描かないため出さない)
    */
   showRouteToggle?: boolean;
+  /**
+   * falseにすると訪問状況の欄を出さない(地図。訪問状況は重ねた種別にも効く値なので
+   * 「訪問」の節に置き、重ねた種別の絞り込みでは種別ごとに選ばせない)
+   */
+  showVisited?: boolean;
 }) {
   const availableSeries = useMemo(() => {
     const known = distinctValues(spots.map((s) => s.series)).sort(
@@ -421,21 +457,17 @@ export default function FilterBar({
         </div>
       )}
 
-      <div>
-        <span className="mb-1 block text-xs font-medium text-gray-500">
-          訪問状況
-        </span>
-        {/* シリーズ・ランクと同じ扱い。「すべて」=空配列で、全部選んでも
-            「すべて」には切り替わらない(既定は「未訪問」のみ) */}
-        <ChoiceRow
-          options={VISITED_OPTIONS.map((opt) => ({
-            value: opt.value,
-            content: opt.label,
-          }))}
-          selected={filters.visited}
-          onChange={(visited) => onChange({ ...filters, visited })}
-        />
-      </div>
+      {showVisited && (
+        <div>
+          <span className="mb-1 block text-xs font-medium text-gray-500">
+            訪問状況
+          </span>
+          <VisitedChoice
+            visited={filters.visited}
+            onChange={(visited) => onChange({ ...filters, visited })}
+          />
+        </div>
+      )}
 
       {(showAvailableNow || showOpenNow) && (
         <div>
