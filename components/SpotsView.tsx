@@ -231,11 +231,17 @@ export default function SpotsView({
   );
   const [visits, setVisits] = useState<Visit[]>([]);
   /**
-   * 全種別の訪問記録(スポットの中身付き)。「最近の訪問場所」だけは種別をまたいで並べる
+   * 全種別の訪問記録(スポットの中身付き)。「最近の訪問場所」は種別をまたいでも並べられる
    * —— どこへ行ったかを振り返るのに、地図の種別ごとに分かれていると全部を開いて回ることになる。
    * 訪問済みの数・✓・訪問状況の絞り込みは、今までどおりこの種別のぶん(`visits`)で数える
    */
   const [allVisits, setAllVisits] = useState<VisitWithSpot[]>([]);
+  /**
+   * 「最近の訪問場所」に全部の種別を並べるか。既定はこの種別だけ —— 種別の画面を開いて
+   * まず見たいのはその種別の記録で、全部を並べるのは振り返るときの使い方のため。
+   * 覚えておかない(開くたびにこの種別だけに戻る)
+   */
+  const [recentAllTypes, setRecentAllTypes] = useState(false);
   /** 種別の一覧(ほかの種別の行のバッジ・種別名を引く。見えない種別は入っていない) */
   const [spotTypes, setSpotTypes] = useState<SpotType[]>([]);
   /**
@@ -534,6 +540,7 @@ export default function SpotsView({
   const recentVisits = useMemo(() => {
     const latestBySpot = new Map<string, VisitWithSpot>();
     for (const v of allVisits) {
+      if (!recentAllTypes && v.spot_type_key !== spotTypeKey) continue;
       const prev = latestBySpot.get(v.spot_id);
       if (!prev || (v.visited_on ?? "") > (prev.visited_on ?? "")) {
         latestBySpot.set(v.spot_id, v);
@@ -542,7 +549,7 @@ export default function SpotsView({
     return Array.from(latestBySpot.values()).sort((a, b) =>
       (b.visited_on ?? "").localeCompare(a.visited_on ?? "")
     );
-  }, [allVisits]);
+  }, [allVisits, recentAllTypes, spotTypeKey]);
   /** 種別キー → 種別(ほかの種別の行のバッジと種別名を引く) */
   const spotTypeByKey = useMemo(
     () => new Map(spotTypes.map((t) => [t.key, t] as const)),
@@ -805,6 +812,33 @@ export default function SpotsView({
             <div className="mb-6">
               <div className="mb-4 flex items-center justify-between gap-2">
                 <h2 className="text-lg font-bold">最近の訪問場所</h2>
+                {/* この種別だけか、全部の種別か。切り替えたら1ページ目から */}
+                <div className="flex shrink-0 overflow-hidden rounded-full border border-gray-300 text-xs font-medium">
+                  {[
+                    {
+                      all: false,
+                      label: spotTypeByKey.get(spotTypeKey)?.label ?? "この種別",
+                    },
+                    { all: true, label: "すべての種別" },
+                  ].map(({ all, label }) => (
+                    <button
+                      key={String(all)}
+                      type="button"
+                      aria-pressed={recentAllTypes === all}
+                      onClick={() => {
+                        setRecentAllTypes(all);
+                        recentVisitsPager.setPage(1);
+                      }}
+                      className={`px-2.5 py-1 ${
+                        recentAllTypes === all
+                          ? "bg-blue-600 text-white"
+                          : "bg-white text-gray-500"
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
               </div>
               {recentVisits.length === 0 ? (
                 <p className="text-sm text-gray-500">
