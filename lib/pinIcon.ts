@@ -63,9 +63,11 @@ export function pinIconId(
   visited: boolean,
   isPrivate: boolean,
   /** 時期外・営業時間外(`FilterBar`の`isDimmed`)。灰色で描く */
-  dimmed = false
+  dimmed = false,
+  /** 未訪問記録だけが付いている(`unvisitedNotePinOf`)。右上に琥珀色の点を描く */
+  noted = false
 ): string {
-  const base = `pin-${visited ? "visited" : "normal"}${isPrivate ? "-private" : ""}${dimmed ? "-dim" : ""}`;
+  const base = `pin-${visited ? "visited" : "normal"}${isPrivate ? "-private" : ""}${dimmed ? "-dim" : ""}${noted ? "-noted" : ""}`;
   const faceKey = fnv1a(
     `${face.color}|${face.borderColor}|${face.size}|${face.textColor}`
   );
@@ -100,9 +102,15 @@ export async function ensurePinImage(
    * 何のスポットかは読めて、今は手に入らない・開いていないことだけが分かるように)。
    * 訪問済みの緑より優先する(訪問済みでも、今行って手に入るかが知りたいため)
    */
-  dimmed = false
+  dimmed = false,
+  /**
+   * 未訪問記録だけが付いている(訪問済みには数えないが、見られなかった・下調べした
+   * 記録がある)。頭の右上に琥珀色の点を重ねる —— 一覧の「未訪問」バッジと同じ色で、
+   * ピンの色・形・中身(ランク・シリーズ)はそのまま残す
+   */
+  noted = false
 ): Promise<string> {
-  const id = pinIconId(face, mark, shape, visited, isPrivate, dimmed);
+  const id = pinIconId(face, mark, shape, visited, isPrivate, dimmed, noted);
   if (map.hasImage(id)) return id;
 
   // 訪問済みは(ランク・シリーズの色より視認性を優先し)ピン全体を緑+チェックマークにする
@@ -112,8 +120,17 @@ export async function ensurePinImage(
 
   const size = face.size;
   const tail = pinTailHeight(size);
-  const w = size + PIN_ICON_PAD * 2;
-  const h = size + tail + PIN_ICON_PAD * 2;
+  const r = size / 2;
+  // 未訪問記録の点の半径と、頭の中心から見た点の中心のずれ(右上45°・縁の少し内側)
+  const noteR = Math.max(3.5, size * 0.2);
+  const noteOffset = r * 0.72;
+  // 点が画像からはみ出す分だけ、上と左右に余白を足す(左右は先端を中央に保つため両側に。
+  // 下は足さない —— 足すと先端が画像下端から浮き、icon-offsetとずれる)
+  const notePad = noted
+    ? Math.max(0, Math.ceil(noteOffset + noteR + 1.5 - r - PIN_ICON_PAD))
+    : 0;
+  const w = size + (PIN_ICON_PAD + notePad) * 2;
+  const h = size + tail + PIN_ICON_PAD * 2 + notePad;
   const canvas = document.createElement("canvas");
   canvas.width = w * PIXEL_RATIO;
   canvas.height = h * PIXEL_RATIO;
@@ -122,9 +139,8 @@ export async function ensurePinImage(
   ctx.scale(PIXEL_RATIO, PIXEL_RATIO);
   if (dimmed) ctx.globalAlpha = DIMMED_ALPHA;
 
-  const r = size / 2;
   const cx = w / 2;
-  const cy = PIN_ICON_PAD + r; // 頭(円)の中心
+  const cy = PIN_ICON_PAD + notePad + r; // 頭(円)の中心
   const tipY = h - PIN_ICON_PAD; // とんがりの先端(画像下端中央)
 
   // 頭ととんがりを1つのパスとして描く(塗りと縁取りを一度に済ませるため)。
@@ -140,8 +156,8 @@ export async function ensurePinImage(
       b: 0,
       c: 0,
       d: sy,
-      e: PIN_ICON_PAD,
-      f: PIN_ICON_PAD,
+      e: cx - r,
+      f: cy - r,
     });
   } else if (shape === "rounded-square") {
     // 角丸四角。円と同じ幅に収め、下辺の左右から先端へ引く。
@@ -263,6 +279,17 @@ export async function ensurePinImage(
     ctx.textBaseline = "middle";
     ctx.fillStyle = textColor;
     ctx.fillText(text, cx, cy + fontSize * 0.05);
+  }
+
+  // 未訪問記録の点。中身(印・画像)より後に描いて上に重ね、白い縁で頭の色と切り離す
+  if (noted) {
+    ctx.beginPath();
+    ctx.arc(cx + noteOffset, cy - noteOffset, noteR, 0, Math.PI * 2);
+    ctx.fillStyle = "#f59e0b";
+    ctx.fill();
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = "#ffffff";
+    ctx.stroke();
   }
 
   // 生成に時間がかかる(画像読み込み等)間に同じidで別の呼び出しが先に登録している

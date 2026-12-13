@@ -104,6 +104,7 @@ import {
   buildRouteGeoJSON,
   stackKey,
   visitedPinOf,
+  unvisitedNotePinOf,
   countStacks,
   buildClusterGeoJSON,
 } from "@/lib/map/geojson";
@@ -279,6 +280,12 @@ export default function MapView({
   // そちらはvisitsをそのまま使う
   const visitedIds = useMemo(
     () => new Set(countedVisits(visits).map((v) => v.spot_id)),
+    [visits]
+  );
+  // 未訪問記録(unvisited)のあるスポット。訪問済みでないものだけ、ピンの右上に
+  // 琥珀色の点を描いて見分ける(unvisitedNotePinOf)
+  const unvisitedNoteIds = useMemo(
+    () => new Set(visits.filter((v) => v.unvisited).map((v) => v.spot_id)),
     [visits]
   );
   const spotById = useMemo(() => {
@@ -1826,7 +1833,8 @@ export default function MapView({
             resolveSpotShape(spot.series, seriesStyles),
             visitedPinOf(spot.id, visitedIds, filters.showVisitedOriginalPin),
             spot.status === "private",
-            dimmedOf(spot)
+            dimmedOf(spot),
+            unvisitedNotePinOf(spot.id, visitedIds, unvisitedNoteIds)
           )
         )
       );
@@ -1854,7 +1862,8 @@ export default function MapView({
           rankEnabled,
           stacks,
           filters.showVisitedOriginalPin,
-          dimmedOf
+          dimmedOf,
+          unvisitedNoteIds
         )
       );
       const pathSource = map.getSource(PATH_PIN_SOURCE_ID) as
@@ -1868,7 +1877,8 @@ export default function MapView({
           rankEnabled,
           stacks,
           filters.showVisitedOriginalPin,
-          dimmedOf
+          dimmedOf,
+          unvisitedNoteIds
         )
       );
       // 本体のレイヤーを重ね表示より後に作った場合でも、重ね表示を上に保つ
@@ -1888,6 +1898,7 @@ export default function MapView({
     planLists,
     buildDraft,
     visitedIds,
+    unvisitedNoteIds,
     hiddenIds,
     filters,
     runWhenMapReady,
@@ -2071,7 +2082,8 @@ export default function MapView({
                 resolveSpotShape(spot.series, styles),
                 visitedPin(spot.id),
                 false,
-                isDimmed(typeFilters, spot, now)
+                isDimmed(typeFilters, spot, now),
+                unvisitedNotePinOf(spot.id, visitedIds, unvisitedNoteIds)
               )
             )
           );
@@ -2087,7 +2099,8 @@ export default function MapView({
               overlayRank,
               countStacks(filtered),
               filters.showVisitedOriginalPin,
-              (spot) => isDimmed(typeFilters, spot, now)
+              (spot) => isDimmed(typeFilters, spot, now),
+              unvisitedNoteIds
             )
           );
           (
@@ -2109,6 +2122,7 @@ export default function MapView({
     overlaySeriesStylesOf,
     overlayRankEnabledOf,
     visitedIds,
+    unvisitedNoteIds,
     hiddenIds,
     runWhenMapReady,
     handleOverlaySpotSelect,

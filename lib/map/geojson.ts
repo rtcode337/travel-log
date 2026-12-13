@@ -314,6 +314,20 @@ export function visitedPinOf(
   return !showVisitedOriginalPin && visitedIds.has(spotId);
 }
 
+/**
+ * ピンに未訪問記録の点(琥珀色)を描くか。**未訪問記録があって、訪問済みに数える記録が
+ * 無いスポットだけ** —— 一度でも訪問していれば訪問済みの見た目が主役で、点は情報を
+ * 足さないため(「訪問済みも元のピンで表示」がオンでも同じ)。
+ * `visitedPinOf`と同じく、ピン画像の登録と画像IDで同じ判定を使うこと。
+ */
+export function unvisitedNotePinOf(
+  spotId: string,
+  visitedIds: Set<string>,
+  notedIds: Set<string>
+): boolean {
+  return notedIds.has(spotId) && !visitedIds.has(spotId);
+}
+
 /** 座標が同じスポットの件数(重なり数のバッジ用)。**表示するスポット全体で数える** */
 export function countStacks(spots: Spot[]): Map<string, number> {
   const stacks = new Map<string, number>();
@@ -346,7 +360,9 @@ export function buildClusterGeoJSON(
    * 時期外・営業時間外として灰色で描くか(`FilterBar`の`isDimmed`)。
    * **ピン画像の登録(`ensurePinImage`)と同じ判定を渡すこと**(食い違うと未登録のIDを指す)
    */
-  dimmedOf: (spot: Spot) => boolean = () => false
+  dimmedOf: (spot: Spot) => boolean = () => false,
+  /** 未訪問記録のあるスポットのID(`unvisitedNotePinOf`に渡す) */
+  notedIds: Set<string> = new Set()
 ): GeoJSON.FeatureCollection<GeoJSON.Point, ClusterFeatureProps> {
   return {
     type: "FeatureCollection",
@@ -363,7 +379,8 @@ export function buildClusterGeoJSON(
           resolveSpotShape(spot.series, seriesStyles),
           visitedPinOf(spot.id, visitedIds, showVisitedOriginalPin),
           spot.status === "private",
-          dimmedOf(spot)
+          dimmedOf(spot),
+          unvisitedNotePinOf(spot.id, visitedIds, notedIds)
         ),
         stack: stacks.get(stackKey(spot)) ?? 1,
       },
