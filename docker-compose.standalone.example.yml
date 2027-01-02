@@ -147,5 +147,7 @@ services:
     user: *run-as
     ports:
       # host:container。LAN内からのみ見える状態にしておくこと
+      # 同じホストのリバースプロキシ越しに公開するなら "127.0.0.1:7040:7040" に絞る
+      # (docs/operations.md のリバースプロキシの節)
       - "7040:7040"
     restart: unless-stopped

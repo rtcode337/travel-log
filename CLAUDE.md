@@ -107,6 +107,10 @@ Next.jsのRoute Handlersのみで、別立てのAPIサーバーは存在しな�
 
 NextAuthではなく自前実装。`lib/auth/session.ts`がHMAC-SHA256で署名したCookie(Web Crypto APIのみ使用、外部依存なし)を発行し、`proxy.ts`(Next.js 16で`middleware.ts`から改名されたもの。Node実行)とRoute Handlersの両方で同じロジックにより検証できるようにしている。Cookieには`{ sub: userId, exp }`のみを持たせ、roleは意図的にCookieに含めていない — `lib/auth/current-user.ts`経由で毎リクエストDBから引き直すことで、管理者によるロール変更やDB作り直しが古いCookieのまま反映されない事態を防いでいる。`proxy.ts`は`/login`と`/api/**`、および`/manifest.webmanifest`(ブラウザのmanifest取得は既定でCookieを送らないため、ガードするとPWAとしてインストールできなくなる)以外の全ルートをガードする。
 
+**変更を送れるのはこのアプリの画面だけ。** `proxy.ts`はAPIのうち、ブラウザが`Sec-Fetch-Site`に`cross-site`・`same-site`と書いた要求(ほかのサイトのページから送られたもの)だけを受け、GET・HEAD・OPTIONS以外を403で断る(判定は`lib/auth/cross-site.ts`)。**APIの全部をproxyに通さない** —— proxyを通る要求は本文が10MBで切り詰められ(Next.jsの`proxyClientMaxBodySize`)、写真やZIPの取り込みが壊れる。matcherの`has`で、その印の付いた要求だけを拾っている。
+
+**ログインの試行は3つの枠で数える**(`app/api/auth/login/route.ts`・`lib/auth/rate-limit.ts`)。IP+メールアドレスと、IPだけの枠は上限で断る(IPが分からないときはIPだけの枠を数えない。全員が同じ枠に入るため)。メールアドレスだけの枠は断らずに返事を遅らせる(`delayFor`。上限を超えるたびに倍、10秒で頭打ち)—— 断ると本人もその間パスワードで入れなくなる。アドレスが登録に無いときもパスワードの照合と同じ重さの計算を1回させ、返事の速さを揃える。
+
 外向きのURL(GoogleログインのリダイレクトURIとCookieの`Secure`属性)は`lib/auth/request-url.ts`が組み立てる。優先順位は`PUBLIC_BASE_URL`(環境変数) → `X-Forwarded-Proto`/`X-Forwarded-Host` → リクエスト自身のURL。リバースプロキシがforwardedヘッダを送らない構成(NAS内蔵のリバースプロキシ等)では、`PUBLIC_BASE_URL`を設定しないとリダイレクトURIが`http://`で組まれてGoogleログインが失敗する。**外向きのURLを組む処理を増やすときは`request.url`を直接使わず、必ずこのモジュール経由にすること**。
 
 **セッションの取り消しは`users.sessions_valid_after`で行う。** Cookieはサーバーに状態を持たないので、ログアウトはこの端末のCookieを消すだけになる。アカウント画面の「すべての端末からログアウト」(`POST /api/auth/logout-all`)がこの列に現在時刻を入れ、`getCurrentUserId`はそれより前に発行された(`iat`がそれより前の)Cookieを受け付けない。`proxy.ts`は署名しか見ないので、取り消されたCookieでもページは開くが、APIが401を返してログイン画面へ戻る。

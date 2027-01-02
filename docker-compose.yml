@@ -88,6 +88,8 @@ services:
     # .env の TRAVEL_LOG_UID/GID に `id -u`/`id -g` を入れる
     user: "${TRAVEL_LOG_UID:-10001}:${TRAVEL_LOG_GID:-10001}"
     ports:
+      # 同じホストのリバースプロキシ越しに公開するなら "127.0.0.1:7040:7040" に絞る
+      # (docs/operations.md のリバースプロキシの節)
       - "7040:7040"
     restart: unless-stopped
 

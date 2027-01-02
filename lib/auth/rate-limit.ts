@@ -35,6 +35,25 @@ export function isRateLimited(key: string, maxAttempts = MAX_ATTEMPTS): boolean 
   return bucket.count >= maxAttempts;
 }
 
+/** keyの期限内の失敗回数 */
+export function failureCount(key: string): number {
+  const bucket = buckets.get(key);
+  if (!bucket || bucket.resetAt <= Date.now()) return 0;
+  return bucket.count;
+}
+
+/** 遅らせる時間の上限 */
+const MAX_DELAY_MS = 10_000;
+
+/**
+ * 失敗が上限を超えたぶんだけ返事を遅らせる時間。上限までは0で、超えるたびに倍にし、
+ * MAX_DELAY_MSで頭打ちにする。断らずに待たせるので、本人は待てば入れる。
+ */
+export function delayFor(failures: number, threshold: number): number {
+  if (failures < threshold) return 0;
+  return Math.min(MAX_DELAY_MS, 500 * 2 ** (failures - threshold));
+}
+
 export function recordFailure(key: string): void {
   const now = Date.now();
   if (buckets.size >= MAX_BUCKETS) {

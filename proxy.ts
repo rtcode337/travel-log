@@ -1,4 +1,5 @@
 import { NextResponse, type NextRequest } from "next/server";
+import { isCrossSiteWrite } from "@/lib/auth/cross-site";
 import { SESSION_COOKIE, verifySessionToken } from "@/lib/auth/session";
 import {
   LAST_SPOT_TYPE_COOKIE,
@@ -7,6 +8,14 @@ import {
 } from "@/lib/last-spot-type";
 
 export async function proxy(request: NextRequest) {
+  // APIはほかのサイトから来た要求だけがここを通る(下のmatcherの2つ目)
+  if (request.nextUrl.pathname.startsWith("/api/")) {
+    if (isCrossSiteWrite(request.method, request.headers.get("sec-fetch-site"))) {
+      return NextResponse.json({ error: "forbidden" }, { status: 403 });
+    }
+    return NextResponse.next();
+  }
+
   const token = request.cookies.get(SESSION_COOKIE)?.value;
   const session = await verifySessionToken(token);
 
@@ -53,5 +62,12 @@ export const config = {
     // .mjsはpublic/maplibre-gl/のワーカースクリプト(lib/maplibre.ts参照)。リダイレクトが
     // 返るとHTMLをJSモジュールとして読むことになり地図が動かないため、静的配信に任せる
     "/((?!api|_next/static|_next/image|favicon.ico|manifest.webmanifest|.*\\.(?:svg|png|jpg|jpeg|gif|webp|mjs)$).*)",
+    // APIは、ほかのサイトのページから送られた要求(lib/auth/cross-site.ts)だけを通す。
+    // 全部を通さないのは、proxyを通る要求は本文が10MBで切り詰められるため
+    // (Next.jsのproxyClientMaxBodySize)。写真やZIPの取り込みが壊れる
+    {
+      source: "/api/:path*",
+      has: [{ type: "header", key: "sec-fetch-site", value: "cross-site|same-site" }],
+    },
   ],
 };
